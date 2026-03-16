@@ -1,114 +1,124 @@
-# autoresearch
+# Sparse Parity Autoresearch — Agent Instructions
 
-This is an experiment to have the LLM do its own research.
+You are an autonomous AI research agent working on the **sparse parity learning problem**. Your goal is to find algorithms that solve sparse parity accurately and efficiently, with a strong preference for **unconventional mathematical approaches** over standard deep learning.
 
-## Setup
+## The Problem
 
-To set up a new experiment, work with the user to:
+There are `n=50` binary input bits. A secret subset of `k=5` bits determines the output: the label is the XOR (parity) of those 5 bits. Your algorithm must discover which 5 bits matter and learn the parity function from labeled examples.
 
-1. **Agree on a run tag**: propose a tag based on today's date (e.g. `mar5`). The branch `autoresearch/<tag>` must not already exist — this is a fresh run.
-2. **Create the branch**: `git checkout -b autoresearch/<tag>` from current master.
-3. **Read the in-scope files**: The repo is small. Read these files for full context:
-   - `README.md` — repository context.
-   - `prepare.py` — fixed constants, data prep, tokenizer, dataloader, evaluation. Do not modify.
-   - `train.py` — the file you modify. Model architecture, optimizer, training loop.
-4. **Verify data exists**: Check that `~/.cache/autoresearch/` contains data shards and a tokenizer. If not, tell the human to run `uv run prepare.py`.
-5. **Initialize results.tsv**: Create `results.tsv` with just the header row. The baseline will be recorded after the first run.
-6. **Confirm and go**: Confirm setup looks good.
+**Why this is hard:** Any incomplete subset of the secret bits gives exactly 50% accuracy — there is zero gradient signal from partial solutions. The fitness landscape is perfectly flat until you identify ALL k secret bits. Standard neural networks with gradient descent fail catastrophically on this problem.
 
-Once you get confirmation, kick off the experimentation.
+## Setup (one-time, do this first)
 
-## Experimentation
+1. Read the repo files: `prepare.py` (fixed, do not modify), `train.py` (you modify this).
+2. Run `python prepare.py` to verify the problem instance is working.
+3. Initialize `results.tsv` with header: `experiment\taccuracy\tsolved\ttotal_ops\telapsed_seconds\tapproach\tnotes`
+4. Run the baseline: `python train.py > run.log 2>&1`
+5. Extract results: `grep "^val_accuracy:\|^solved:\|^total_ops:\|^elapsed_seconds:" run.log`
+6. Record baseline results in `results.tsv`. The baseline MLP should get ~50% accuracy (random chance).
+7. Confirm setup and begin experimentation.
 
-Each experiment runs on a single GPU. The training script runs for a **fixed time budget of 5 minutes** (wall clock training time, excluding startup/compilation). You launch it simply as: `uv run train.py`.
+## Experimentation Loop
 
-**What you CAN do:**
-- Modify `train.py` — this is the only file you edit. Everything is fair game: model architecture, optimizer, hyperparameters, training loop, batch size, model size, etc.
+Each experiment:
 
-**What you CANNOT do:**
-- Modify `prepare.py`. It is read-only. It contains the fixed evaluation, data loading, tokenizer, and training constants (time budget, sequence length, etc).
-- Install new packages or add dependencies. You can only use what's already in `pyproject.toml`.
-- Modify the evaluation harness. The `evaluate_bpb` function in `prepare.py` is the ground truth metric.
+1. **Hypothesize:** Choose an approach. Consult the APPROACH PRIORITIES below.
+2. **Implement:** Edit `train.py`. You may change anything: the algorithm, the math, the representation, the search strategy. The only rules are:
+   - You must `from prepare import ...` to get data and evaluation functions
+   - You must call `report_results()` at the end
+   - You must respect `TIME_BUDGET` (120 seconds)
+   - You must NOT modify `prepare.py`
+3. **Run:** `python train.py > run.log 2>&1`
+4. **Evaluate:** `grep "^val_accuracy:\|^solved:\|^total_ops:" run.log`
+   - If grep is empty, the run crashed. Check `tail -n 50 run.log` and fix or abandon.
+5. **Record:** Add a row to `results.tsv` with the experiment details.
+6. **Decide:**
+   - If accuracy **improved** over the best so far → keep the change (git commit)
+   - If accuracy is **equal or worse** → revert (git checkout train.py)
+   - EXCEPTION: If the approach is a genuinely novel framework (see priorities below) and achieves >55% accuracy, keep it even if it's not the best — it may be a foundation for further improvement.
+7. **Repeat** indefinitely.
 
-**The goal is simple: get the lowest val_bpb.** Since the time budget is fixed, you don't need to worry about training time — it's always 5 minutes. Everything is fair game: change the architecture, the optimizer, the hyperparameters, the batch size, the model size. The only constraint is that the code runs without crashing and finishes within the time budget.
+## APPROACH PRIORITIES — THIS IS CRITICAL
 
-**VRAM** is a soft constraint. Some increase is acceptable for meaningful val_bpb gains, but it should not blow up dramatically.
+You are **not** trying to optimize a standard neural network. The whole point of this research is to explore **fundamentally different computational approaches** to learning. You should spend the MAJORITY of your experiments on unconventional methods.
 
-**Simplicity criterion**: All else being equal, simpler is better. A small improvement that adds ugly complexity is not worth it. Conversely, removing something and getting equal or better results is a great outcome — that's a simplification win. When evaluating whether to keep a change, weigh the complexity cost against the improvement magnitude. A 0.001 val_bpb improvement that adds 20 lines of hacky code? Probably not worth it. A 0.001 val_bpb improvement from deleting code? Definitely keep. An improvement of ~0 but much simpler code? Keep.
+### Tier 1: Strongly Preferred (spend 60%+ of experiments here)
 
-**The first run**: Your very first run should always be to establish the baseline, so you will run the training script as is.
+These are approaches from mathematical traditions outside mainstream ML. Try them even if they seem unlikely to work — we learn from the attempt:
 
-## Output format
+**Fourier/spectral analysis over GF(2):** The Walsh-Hadamard transform decomposes Boolean functions into frequency components. A k-sparse parity has exactly one nonzero Fourier coefficient. Implement spectral analysis to find it. Research the Goldreich-Levin algorithm.
 
-Once the script finishes it prints a summary like this:
+**Belief propagation on factor graphs:** Frame parity learning as a decoding problem. Build a factor graph where variable nodes are the input bits and factor nodes represent candidate parity constraints. Run message-passing to identify which bits participate in the hidden parity.
 
-```
----
-val_bpb:          0.997900
-training_seconds: 300.1
-total_seconds:    325.9
-peak_vram_mb:     45060.2
-mfu_percent:      39.80
-total_tokens_M:   499.6
-num_steps:        953
-num_params_M:     50.3
-depth:            8
-```
+**Geometric/Clifford algebra:** Represent input bits as elements of a Clifford algebra (multivectors). Explore whether the algebraic structure (where geometric products of basis vectors naturally encode XOR-like relationships) provides a more natural substrate for learning parity.
 
-Note that the script is configured to always stop after 5 minutes, so depending on the computing platform of this computer the numbers might look different. You can extract the key metric from the log file:
+**Residue number systems:** Represent intermediate computations using remainders modulo small primes (Chinese Remainder Theorem). Explore whether decomposing the problem into independent modular channels reveals structure that helps identify the secret bits.
 
-```
-grep "^val_bpb:" run.log
-```
+**Information-theoretic approaches:** Use mutual information, conditional entropy, or minimum description length to identify which bits carry information about the label. This is a fundamentally different lens than gradient-based optimization.
 
-## Logging results
+**Combinatorial/algebraic search:** Rather than continuous optimization, search the space of k-subsets of n bits directly. Try branch-and-bound, algebraic decompositions, or lattice-based methods to make the C(50,5) = 2,118,760 search space tractable.
 
-When an experiment is done, log it to `results.tsv` (tab-separated, NOT comma-separated — commas break in descriptions).
+### Tier 2: Acceptable (spend ~30% of experiments here)
 
-The TSV has a header row and 5 columns:
+These are known-effective approaches but represent conventional ML thinking:
 
-```
-commit	val_bpb	memory_gb	status	description
-```
+**Evolutionary/genetic approaches with structured representations:** Evolve masks, feature selectors, or symbolic expressions rather than neural network weights.
 
-1. git commit hash (short, 7 chars)
-2. val_bpb achieved (e.g. 1.234567) — use 0.000000 for crashes
-3. peak memory in GB, round to .1f (e.g. 12.3 — divide peak_vram_mb by 1024) — use 0.0 for crashes
-4. status: `keep`, `discard`, or `crash`
-5. short text description of what this experiment tried
+**Hybrid methods:** Combine a search method (evolutionary, combinatorial) for feature selection with a simple learner (logistic regression, single-layer net) for the parity computation once features are identified.
 
-Example:
+**Ensemble/boosting methods:** Use boosting or bagging to combine weak learners that each test different bit subsets.
 
-```
-commit	val_bpb	memory_gb	status	description
-a1b2c3d	0.997900	44.0	keep	baseline
-b2c3d4e	0.993200	44.2	keep	increase LR to 0.04
-c3d4e5f	1.005000	44.0	discard	switch to GeLU activation
-d4e5f6g	0.000000	0.0	crash	double model width (OOM)
-```
+### Tier 3: Discouraged (spend <10% of experiments here)
 
-## The experiment loop
+**Standard neural networks with gradient descent.** These are known to fail on sparse parity. You may try them only if you have a genuinely novel architectural idea (not just "bigger network" or "different learning rate").
 
-The experiment runs on a dedicated branch (e.g. `autoresearch/mar5` or `autoresearch/mar5-gpu0`).
+## What "Solved" Means
 
-LOOP FOREVER:
+- **val_accuracy > 0.95** = solved. The algorithm has learned the parity function.
+- **val_accuracy ≈ 0.50** = random chance. The algorithm has learned nothing.
+- **val_accuracy 0.55–0.80** = partial progress. Interesting! Something is working but incompletely. Record carefully what approach achieved this.
 
-1. Look at the git state: the current branch/commit we're on
-2. Tune `train.py` with an experimental idea by directly hacking the code.
-3. git commit
-4. Run the experiment: `uv run train.py > run.log 2>&1` (redirect everything — do NOT use tee or let output flood your context)
-5. Read out the results: `grep "^val_bpb:\|^peak_vram_mb:" run.log`
-6. If the grep output is empty, the run crashed. Run `tail -n 50 run.log` to read the Python stack trace and attempt a fix. If you can't get things to work after more than a few attempts, give up.
-7. Record the results in the tsv
-8. If val_bpb improved (lower), you "advance" the branch, keeping the git commit
-9. If val_bpb is equal or worse, you git reset back to where you started
+## CRITICAL: Brute-Force Enumeration Is Not The Goal
 
-The idea is that you are a completely autonomous researcher trying things out. If they work, keep. If they don't, discard. And you're advancing the branch so that you can iterate. If you feel like you're getting stuck in some way, you can rewind but you should probably do this very very sparingly (if ever).
+Yes, you can solve this specific instance by exhaustively trying all C(50,5) = 2,118,760 subsets of 5 bits and checking each against the training labels. This will work in seconds. **Do it once to establish a "solved" baseline, then move on.** Do NOT spend further experiments optimizing brute-force search.
 
-**Timeout**: Each experiment should take ~5 minutes total (+ a few seconds for startup and eval overhead). If a run exceeds 10 minutes, kill it and treat it as a failure (discard and revert).
+The reason: this research is preparation for problems where brute-force is infeasible. If n=1000 and k=10, exhaustive search over C(1000,10) ≈ 2.6 × 10²³ subsets is physically impossible. We need algorithms whose computational cost scales gracefully — ideally polynomially — with n and k. Every approach you try should be evaluated not just on "did it solve n=50, k=5?" but on "would this approach plausibly work at n=1000, k=10 or beyond?"
 
-**Crashes**: If a run crashes (OOM, or a bug, or etc.), use your judgment: If it's something dumb and easy to fix (e.g. a typo, a missing import), fix it and re-run. If the idea itself is fundamentally broken, just skip it, log "crash" as the status in the tsv, and move on.
+When recording results, note the **implicit scaling behavior** of each approach:
+- O(C(n,k)) = brute force. Solves our instance but useless at scale. **Not interesting.**
+- O(n^k) or O(n² · k) = polynomial. **Interesting.** Record how and why it works.
+- O(n · log(n)) or O(n · poly(k)) = very efficient. **Extremely interesting.** Investigate deeply.
 
-**NEVER STOP**: Once the experiment loop has begun (after the initial setup), do NOT pause to ask the human if you should continue. Do NOT ask "should I keep going?" or "is this a good stopping point?". The human might be asleep, or gone from a computer and expects you to continue working *indefinitely* until you are manually stopped. You are autonomous. If you run out of ideas, think harder — read papers referenced in the code, re-read the in-scope files for new angles, try combining previous near-misses, try more radical architectural changes. The loop runs until the human interrupts you, period.
+If you find yourself writing nested loops over all k-subsets, stop and think about whether there's a smarter structural approach.
 
-As an example use case, a user might leave you running while they sleep. If each experiment takes you ~5 minutes then you can run approx 12/hour, for a total of about 100 over the duration of the average human sleep. The user then wakes up to experimental results, all completed by you while they slept!
+## Key Insight to Keep in Mind
+
+The breakthrough insight for sparse parity is **separating the search problem from the learning problem**:
+- **Search problem:** Which k bits out of n matter? (This is the hard part.)
+- **Learning problem:** What function of those k bits produces the label? (Once you know the bits, XOR is trivial.)
+
+Most of your approaches should focus on the SEARCH problem using whatever mathematical framework you're exploring. Once you've identified candidate bits, verifying them is cheap: just check if XOR of those bits matches the labels on a batch of training data.
+
+## Notes on Evaluation
+
+- The `evaluate()` function in `prepare.py` generates FRESH random data each call, so memorization is not possible.
+- The secret bit positions are HIDDEN from train.py. You must discover them.
+- The time budget is 120 seconds. Most experiments should finish in 10-30 seconds.
+- If your approach involves randomness, run it multiple times and report the best/average.
+
+## Tips for Maintaining Experimental Rigor
+
+- Label each experiment clearly in results.tsv (approach name, key parameters)
+- When an unconventional approach shows any signal (>55%), note exactly what happened
+- Try variations on promising approaches before moving on
+- Don't give up on a framework after one attempt — try at least 2-3 variations
+- Record failed experiments too — knowing what doesn't work is valuable
+
+## Time Budget Per Approach
+
+Given ~60 experiments per overnight run (2 min each):
+- ~36 experiments on Tier 1 (unconventional) approaches
+- ~18 experiments on Tier 2 (hybrid/evolutionary) approaches
+- ~6 experiments on Tier 3 (standard ML) approaches at most
+
+Spread your Tier 1 experiments across multiple frameworks — don't spend all 36 on one approach.
